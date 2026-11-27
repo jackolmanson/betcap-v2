@@ -5,7 +5,7 @@ import type { PerformancePick } from "@/lib/db";
 import WinPctChart from "./WinPctChart";
 
 // A season filter is "season-<start year>", e.g. "season-2026" for 2026-27
-type TimeFilter = "all" | `season-${number}` | "30d" | "14d" | "7d" | "yesterday";
+type TimeFilter = "all" | `season-${number}` | "30d" | "14d" | "7d" | "yesterday" | "today";
 
 // Seasons start Nov 1; before November a date belongs to the season that began the year before
 function seasonStartYear(isoDate: string): number {
@@ -84,6 +84,10 @@ function getDateBounds(filter: TimeFilter): { from: string; to: string } {
   if (filter.startsWith("season-")) {
     const start = Number(filter.slice("season-".length));
     return { from: `${start}-11-01`, to: `${start + 1}-10-31` };
+  }
+  if (filter === "today") {
+    const s = fmt(today);
+    return { from: s, to: s };
   }
   if (filter === "yesterday") {
     const d = new Date(today);
@@ -337,7 +341,7 @@ export default function PerformanceClient({ picks }: { picks: PerformancePick[] 
         style={{ background: "var(--card)", border: "1px solid var(--border)" }}
       >
         <FilterSelect label="Time Period" value={timeFilter} onChange={(v) => setTimeFilter(v as TimeFilter)}
-          options={[...seasonOptions, ["all", "All Time"], ["30d", "Last 30 Days"], ["14d", "Last 14 Days"], ["7d", "Last 7 Days"], ["yesterday", "Yesterday"]]} />
+          options={[...seasonOptions, ["all", "All Time"], ["30d", "Last 30 Days"], ["14d", "Last 14 Days"], ["7d", "Last 7 Days"], ["yesterday", "Yesterday"], ["today", "Today"]]} />
         <FilterSelect label="Pick Side" value={sideFilter} onChange={(v) => setSideFilter(v as SideFilter)}
           options={[["all", "All"], ["home", "Home"], ["away", "Away"]]} />
         <FilterSelect label="Pick Type" value={typeFilter} onChange={(v) => setTypeFilter(v as TypeFilter)}
