@@ -16,8 +16,23 @@ function todayPT(): string {
 async function fetchScores(dateStr: string): Promise<Map<string, [number, number]>> {
   const yyyymmdd = dateStr.replace(/-/g, "");
   const url = `${ESPN_SCOREBOARD}?dates=${yyyymmdd}&limit=200&groups=50`;
-  const res = await fetch(url, { cache: "no-store" });
-  const data = await res.json();
+  const res = await fetch(url, {
+    cache: "no-store",
+    headers: {
+      // ESPN's CDN serves an HTML block page to requests without a browser-like UA
+      "User-Agent":
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+      Accept: "application/json",
+    },
+  });
+  const body = await res.text();
+  if (!res.ok || !body.trimStart().startsWith("{")) {
+    const title = body.match(/<title>([^<]*)<\/title>/i)?.[1]?.trim();
+    throw new Error(
+      `ESPN scoreboard returned ${res.status}${title ? ` (${title})` : ""} instead of JSON`
+    );
+  }
+  const data = JSON.parse(body);
 
   const scores = new Map<string, [number, number]>();
   for (const event of data.events ?? []) {
