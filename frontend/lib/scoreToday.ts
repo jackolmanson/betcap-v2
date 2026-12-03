@@ -47,6 +47,8 @@ async function fetchCompletedScores(dateStr: string): Promise<GameScore[]> {
 }
 
 // Runs the whole flow in the browser and returns a status message for the UI.
+// Grades every recent date that still has pending picks, not just today, so
+// it also catches up when the nightly pipeline couldn't reach ESPN.
 export async function scoreTodayFromBrowser(): Promise<string> {
   let key = localStorage.getItem(KEY_STORAGE);
   if (!key) {
@@ -54,10 +56,22 @@ export async function scoreTodayFromBrowser(): Promise<string> {
     if (!key) return "Scoring cancelled.";
   }
 
-  const date = todayPT();
-  let scores: GameScore[];
+  const pending = await fetch("/api/score-today", { cache: "no-store" })
+    .then((r) => r.json())
+    .catch(() => ({}));
+  if (!Array.isArray(pending.dates)) {
+    return pending.error ?? "Couldn't load pending dates.";
+  }
+  if (pending.dates.length === 0) return "No pending picks.";
+
+  let days: Array<{ date: string; scores: GameScore[] }>;
   try {
-    scores = await fetchCompletedScores(date);
+    days = await Promise.all(
+      (pending.dates as string[]).map(async (date) => ({
+        date,
+        scores: await fetchCompletedScores(date),
+      }))
+    );
   } catch (err) {
     return `Couldn't load ESPN scores: ${err instanceof Error ? err.message : String(err)}`;
   }
@@ -65,7 +79,7 @@ export async function scoreTodayFromBrowser(): Promise<string> {
   const res = await fetch("/api/score-today", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Score-Key": key },
-    body: JSON.stringify({ date, scores }),
+    body: JSON.stringify({ days }),
   });
   const data = await res.json().catch(() => ({}));
 

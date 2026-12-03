@@ -11,9 +11,33 @@ from datetime import date, timedelta
 
 import db
 
-ESPN_SCOREBOARD = (
-    "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard"
-)
+# ESPN serves the same scoreboard from both hosts. Its CDN started returning
+# 403 to Railway's IPs in Dec 2026, so try each host before giving up.
+ESPN_SCOREBOARD_URLS = [
+    "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard",
+    "https://site.web.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard",
+]
+ESPN_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+    ),
+    "Accept": "application/json",
+}
+
+
+def _get_scoreboard_json(params: dict) -> dict:
+    """Fetch the scoreboard from the first ESPN host that answers; raise the last error if none do."""
+    last_err = None
+    for url in ESPN_SCOREBOARD_URLS:
+        try:
+            resp = requests.get(url, params=params, headers=ESPN_HEADERS, timeout=30)
+            resp.raise_for_status()
+            return resp.json()
+        except (requests.RequestException, ValueError) as err:
+            print(f"  ESPN host failed ({url.split('/')[2]}): {err}")
+            last_err = err
+    raise last_err
 
 
 # ESPN statuses meaning the game will not be played on its scheduled date.
@@ -27,12 +51,11 @@ def fetch_scoreboard(game_date: str) -> tuple:
       called_off: {(home_espn_id, away_espn_id)} for postponed or cancelled games
     """
     date_str = game_date.replace("-", "")  # ESPN wants YYYYMMDD
-    resp = requests.get(ESPN_SCOREBOARD, params={"dates": date_str, "limit": 200, "groups": 50})
-    resp.raise_for_status()
+    data = _get_scoreboard_json({"dates": date_str, "limit": 200, "groups": 50})
 
     scores = {}
     called_off = set()
-    for event in resp.json().get("events", []):
+    for event in data.get("events", []):
         comp = event.get("competitions", [{}])[0]
         status = event.get("status", {}).get("type", {})
 
@@ -142,11 +165,18 @@ def record_results(game_date: str = None):
 
     total_updated = 0
     total_picks = len(picks)
+    failed_dates = []
 
     for espn_date, date_picks in sorted(by_espn_date.items()):
         print(f"\n=== Recording results for {espn_date} ({len(date_picks)} picks) ===\n")
 
-        scores, called_off = fetch_scoreboard(espn_date)
+        try:
+            scores, called_off = fetch_scoreboard(espn_date)
+        except Exception as err:
+            # Keep grading other dates; the picks stay pending for the next run
+            print(f"Could not fetch ESPN scores for {espn_date}: {err}")
+            failed_dates.append(espn_date)
+            continue
 
         # For picks with no game_time, the stored date may be off by one day.
         # Also fetch the next day's scores and merge them in.
@@ -212,6 +242,10 @@ def record_results(game_date: str = None):
                 print(f"  {m}")
 
     print(f"\nTotal updated: {total_updated}/{total_picks} picks")
+
+    if failed_dates:
+        # Fail the run so the Railway cron shows it crashed
+        raise RuntimeError(f"ESPN scoreboard unavailable for: {', '.join(failed_dates)}")
 
 
 if __name__ == "__main__":

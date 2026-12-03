@@ -285,3 +285,55 @@ class TestCalledOffGames:
             record_results.record_results()
         mock_db.delete_pick.assert_called_once_with(1)
         mock_db.update_pick_result.assert_called_once_with(2, 80, 70, "win")
+
+
+# ---------------------------------------------------------------------------
+# ESPN host fallback (ESPN's CDN 403s Railway's IPs)
+# ---------------------------------------------------------------------------
+
+class TestEspnFallback:
+
+    def _forbidden(self):
+        import requests
+        mock = MagicMock()
+        mock.raise_for_status.side_effect = requests.HTTPError("403 Client Error: Forbidden")
+        return mock
+
+    def test_falls_back_to_second_host_on_403(self):
+        import record_results
+        ok = _response([_status_event(150, 2305, "STATUS_FINAL", completed=True)])
+        with patch("record_results.requests.get", side_effect=[self._forbidden(), ok]) as mock_get:
+            scores, _ = record_results.fetch_scoreboard("2026-12-02")
+        assert scores == {(150, 2305): (0, 0)}
+        urls = [c[0][0] for c in mock_get.call_args_list]
+        assert urls == record_results.ESPN_SCOREBOARD_URLS
+
+    def test_raises_when_every_host_fails(self):
+        import requests
+        import record_results
+        with patch("record_results.requests.get", side_effect=[self._forbidden(), self._forbidden()]):
+            with pytest.raises(requests.HTTPError, match="403"):
+                record_results.fetch_scoreboard("2026-12-02")
+
+    def test_record_results_grades_other_dates_then_fails(self):
+        import record_results
+        picks = [
+            {"id": 1, "date": "2026-12-01", "game_time": None, "home_display": "A",
+             "away_display": "B", "home_espn_id": 10, "away_espn_id": 20,
+             "dk_home_spread": -3.0, "pick": "home"},
+            {"id": 2, "date": "2026-12-03", "game_time": None, "home_display": "C",
+             "away_display": "D", "home_espn_id": 30, "away_espn_id": 40,
+             "dk_home_spread": -3.0, "pick": "home"},
+        ]
+
+        def board(date):
+            if date == "2026-12-01":
+                raise RuntimeError("403")
+            return ({(30, 40): (80, 70)}, set())
+
+        with patch.object(record_results, "db") as mock_db, \
+             patch.object(record_results, "fetch_scoreboard", side_effect=board):
+            mock_db.get_pending_picks.return_value = picks
+            with pytest.raises(RuntimeError, match="2026-12-01"):
+                record_results.record_results()
+        mock_db.update_pick_result.assert_called_once_with(2, 80, 70, "win")
