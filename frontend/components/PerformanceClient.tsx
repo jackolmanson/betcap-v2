@@ -3,6 +3,7 @@
 import { useState, useMemo, useRef, useEffect } from "react";
 import type { PerformancePick } from "@/lib/db";
 import WinPctChart from "./WinPctChart";
+import { scoreTodayFromBrowser } from "@/lib/scoreToday";
 
 // A season filter is "season-<start year>", e.g. "season-2026" for 2026-27
 type TimeFilter = "all" | `season-${number}` | "30d" | "14d" | "7d" | "yesterday" | "today";
@@ -171,9 +172,7 @@ export default function PerformanceClient({ picks }: { picks: PerformancePick[] 
     setScoring(true);
     setScoreMsg(null);
     try {
-      const res = await fetch("/api/score-today", { method: "POST" });
-      const data = await res.json();
-      setScoreMsg(data.message ?? data.error ?? "Done.");
+      setScoreMsg(await scoreTodayFromBrowser());
     } catch {
       setScoreMsg("Request failed.");
     } finally {

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { scoreTodayFromBrowser } from "@/lib/scoreToday";
 
 export default function ScoreTodayButton() {
   const [scoring, setScoring] = useState(false);
@@ -12,9 +13,7 @@ export default function ScoreTodayButton() {
     setScoring(true);
     setMsg(null);
     try {
-      const res = await fetch("/api/score-today", { method: "POST" });
-      const data = await res.json();
-      setMsg(data.message ?? data.error ?? "Done.");
+      setMsg(await scoreTodayFromBrowser());
       router.refresh();
     } catch {
       setMsg("Request failed.");

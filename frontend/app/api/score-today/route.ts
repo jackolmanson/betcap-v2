@@ -1,53 +1,33 @@
 import { NextResponse } from "next/server";
 import postgres from "postgres";
+import { createHash, timingSafeEqual } from "crypto";
+import { todayPT, type GameScore } from "@/lib/scoreToday";
 
 const sql = postgres(process.env.DATABASE_URL!, { ssl: "require" });
 
-const ESPN_SCOREBOARD =
-  "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard";
+// ESPN blocks this server's IP, so the browser fetches the scoreboard and
+// posts the completed scores here. Only requests carrying SCORE_KEY are accepted.
 
-// Pacific Time offset for date boundary comparisons (matches pipeline)
-function todayPT(): string {
-  const now = new Date();
-  const pt = new Date(now.getTime() - 8 * 60 * 60 * 1000);
-  return pt.toISOString().slice(0, 10);
+function keyMatches(given: string | null): boolean {
+  const expected = process.env.SCORE_KEY;
+  if (!expected || !given) return false;
+  const a = createHash("sha256").update(given).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
 }
 
-async function fetchScores(dateStr: string): Promise<Map<string, [number, number]>> {
-  const yyyymmdd = dateStr.replace(/-/g, "");
-  const url = `${ESPN_SCOREBOARD}?dates=${yyyymmdd}&limit=200&groups=50`;
-  const res = await fetch(url, {
-    cache: "no-store",
-    headers: {
-      // ESPN's CDN serves an HTML block page to requests without a browser-like UA
-      "User-Agent":
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
-      Accept: "application/json",
-    },
-  });
-  const body = await res.text();
-  if (!res.ok || !body.trimStart().startsWith("{")) {
-    const title = body.match(/<title>([^<]*)<\/title>/i)?.[1]?.trim();
-    throw new Error(
-      `ESPN scoreboard returned ${res.status}${title ? ` (${title})` : ""} instead of JSON`
-    );
-  }
-  const data = JSON.parse(body);
-
+function parseScores(body: unknown): Map<string, [number, number]> | null {
+  const list = (body as { scores?: unknown })?.scores;
+  if (!Array.isArray(list) || list.length > 500) return null;
   const scores = new Map<string, [number, number]>();
-  for (const event of data.events ?? []) {
-    if (!event?.status?.type?.completed) continue;
-    const comp = event.competitions?.[0];
-    const competitors: Array<{ homeAway: string; id: string; score: string }> =
-      comp?.competitors ?? [];
-    if (competitors.length !== 2) continue;
-
-    const home = competitors.find((c) => c.homeAway === "home");
-    const away = competitors.find((c) => c.homeAway === "away");
-    if (!home || !away) continue;
-
-    const key = `${home.id}_${away.id}`;
-    scores.set(key, [parseInt(home.score), parseInt(away.score)]);
+  for (const g of list as GameScore[]) {
+    const ok =
+      /^\d+$/.test(String(g?.homeId)) &&
+      /^\d+$/.test(String(g?.awayId)) &&
+      Number.isInteger(g?.homeScore) && g.homeScore >= 0 && g.homeScore < 300 &&
+      Number.isInteger(g?.awayScore) && g.awayScore >= 0 && g.awayScore < 300;
+    if (!ok) return null;
+    scores.set(`${g.homeId}_${g.awayId}`, [g.homeScore, g.awayScore]);
   }
   return scores;
 }
@@ -71,9 +51,27 @@ function calculateResult(
   }
 }
 
-export async function POST() {
+export async function POST(req: Request) {
+  if (!process.env.SCORE_KEY) {
+    return NextResponse.json({ error: "SCORE_KEY is not configured on the server." }, { status: 500 });
+  }
+  if (!keyMatches(req.headers.get("x-score-key"))) {
+    return NextResponse.json({ error: "Invalid scoring key." }, { status: 401 });
+  }
+
   try {
     const today = todayPT();
+    const body = await req.json().catch(() => null);
+    if (body?.date !== today) {
+      return NextResponse.json(
+        { error: `Scores are for ${body?.date ?? "an unknown date"}, but today is ${today}. Reload and try again.` },
+        { status: 400 }
+      );
+    }
+    const scores = parseScores(body);
+    if (!scores) {
+      return NextResponse.json({ error: "Malformed scores payload." }, { status: 400 });
+    }
 
     // Fetch today's unscored picks
     const picks = await sql`
@@ -90,8 +88,6 @@ export async function POST() {
     if (picks.length === 0) {
       return NextResponse.json({ message: "No pending picks for today.", updated: 0, results: [] });
     }
-
-    const scores = await fetchScores(today);
 
     const results: Array<{ matchup: string; pick: string; result: string }> = [];
     let updated = 0;
